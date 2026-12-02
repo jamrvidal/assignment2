@@ -1,0 +1,233 @@
+PREDICTING AVERAGE WORKOUT HEART RATE
+20-minute presentation outline (CSE 158/258 Assignment 2)
+
+Show each section number on screen so graders can match the video to the workbook.
+The code has no comments, so explain important lines while scrolling through them.
+
+TIMING
+  0:00-2:30    1. Predictive task                  2:30   Slides
+  2:30-7:30    2. Data and exploratory analysis    5:00   Workbook
+  7:30-13:00   3. Modeling                         5:30   Workbook, plus one slide
+  13:00-17:30  4. Evaluation                       4:30   Workbook
+  17:30-19:30  5. Related work and limitations     2:00   Slides
+  19:30-20:00  Conclusion                          0:30   Slide
+
+
+==================================================================
+1. PREDICTIVE TASK (0:00-2:30)
+==================================================================
+
+Slide 1: Question and motivation (0:45)
+  - Question: can we predict a workout's average heart rate before it starts?
+  - Why it's useful: it can help users gauge difficulty, compare workouts and
+    plan more safely, especially if they have heart conditions.
+
+Slide 2: Inputs, output and evaluation plan (1:45)
+  - Inputs: user, gender, planned sport, start time (UTC) and earlier,
+    finished workouts.
+  - Not used: any measurement from the target workout, including heart rate,
+    duration, distance, speed and route.
+  - Metrics: MAE in bpm is the main metric, and RMSE is the second.
+  - Split: each user's workouts are split 80/10/10 by time. Users with fewer
+    than 10 clean workouts are used ONLY for training.
+  - Split limitation: cutoff dates differ by user, so one user's training
+    workouts can happen later than another user's test workouts.
+  - Baselines: overall mean, last workout, user's past mean and user's
+    same-sport mean.
+  - Validity: remove duplicates, test for leakage, score every model on the
+    same rows and use the test set once.
+
+
+==================================================================
+2. DATA AND EXPLORATORY ANALYSIS (2:30-7:30)
+==================================================================
+
+Opening of section 2: Data source (0:30)
+  - Raw FitRec / Endomondo release: 253,020 workouts from 1,104 users.
+  - Academic use only and can't be redistributed, which is why IDs and GPS
+    coordinates are hidden.
+  - The authors collected a contiguous block of workouts, then those users'
+    full histories, so the users may not represent all athletes.
+
+2.1 Reading and summarizing the raw data (1:30)
+  - parse_line(): records aren't valid JSON, so this function swaps the
+    quotes and falls back to ast.literal_eval if needed.
+  - Fields table: each record has six sequences of up to 500 readings. Only
+    19.63% of workouts include recorded speed.
+  - summarize(): turns each workout into one row. The target, hr_mean, is a
+    simple average, not weighted by time.
+  - Processing cell: the 1.9 GB file is streamed, processed in about 49
+    seconds and saved for later runs. No records failed to load.
+
+2.2 Cleaning (1:30)
+  - Cleaning table: 253,020 -> 229,263 workouts, keeping 1,094 users.
+  - Main point: there are no repeated IDs, but 8,859 rows repeat an earlier
+    row's user and start time. The median heart rate difference between
+    copies is 0 bpm, so keeping them would leak the answer through history
+    features.
+  - Limits: 30-230 bpm and 5 minutes to 12 hours remove tracking errors and
+    outliers. These are fixed limits, never model inputs.
+
+2.3 Split (0:30)
+  - Training / validation / test: 183,108 / 22,821 / 23,334 workouts.
+  - Point out the check that each user's workouts stay in time order.
+
+2.4 Training data patterns (1:00)
+  - Heart rate and user plot: heart rate varies widely, and users have
+    different typical levels. This supports personal history features.
+  - Sport plot: walking is lowest, and running and orienteering are highest.
+    This supports sport and same-sport history features.
+  - Similarity table: correlation peaks at 0.514 for workouts two apart, then
+    fades slowly. This supports recent averages as well as long-term ones.
+
+
+==================================================================
+3. MODELING (7:30-13:00)
+==================================================================
+
+Section 3 introduction: Model choices (1:00)
+  - Show the table comparing baselines, the bias model, ridge regression and
+    trees.
+  - Why there's no latent factor model:
+      * the median user does 2 sports;
+      * running and biking make up 84.3% of training workouts;
+      * users spend a median of 87.6% of their workouts on their main sport.
+    That leaves little information for learning user-sport interactions.
+    Same-sport history captures that relationship directly.
+
+3.1 History features and leakage test (1:15)
+  - Walk through add_history(). shift() and subtracting the current value
+    ensure the current workout's heart rate is never used.
+  - Leakage test: changing 1,094 workouts doesn't change their own features,
+    but all 1,036 next workouts update correctly.
+
+3.2-3.3 Baselines and course model (1:30)
+  - Same-sport baseline: k pulls the user's same-sport average toward their
+    overall average. Validation data chose k = 0.03.
+  - Bias model: explain alpha + beta_user + beta_sport, the L2 penalty and
+    the alternating updates. Validation data chose lambda = 0.3.
+  - Frozen vs. rolling: the rolling version recalculates each user's bias
+    from earlier workouts.
+
+3.4-3.5 Ridge, trees and model selection (1:00)
+  - Both models use the same features. Times are UTC, rare sports are grouped
+    and encoders are learned only from the data used for fitting.
+  - The trees had the lowest VALIDATION MAE, so they became the final model.
+    The test set wasn't used for this choice.
+
+3.6 Feature importance (0:45)
+  - Same-sport history: removing it adds +0.782 to validation MAE, the
+    largest change.
+  - Time and previous workout: removing these features adds +0.319.
+  - Sport and user history: removing them adds only +0.032 and +0.014,
+    likely because same-sport features already contain that information.
+  - Gender: removing it changes MAE by -0.002, so it doesn't help.
+
+
+==================================================================
+4. EVALUATION (13:00-17:30)
+==================================================================
+
+Section 4 introduction: Metrics and test method (0:30)
+  - MAE is easy to explain in bpm, and RMSE gives large errors more weight.
+    Percentage error would treat the same 10 bpm error differently at
+    different heart rates.
+  - All choices were made on validation data. Models were then refit on
+    training + validation data and tested once.
+
+4.1 Test results (1:15)
+    Model                               Test MAE (bpm)
+    Gradient-boosted trees (final)      8.48
+    Ridge regression                    8.85
+    User's same-sport average           9.38
+    Bias model: rolling / frozen        9.66 / 9.74
+    User's past average                 10.51
+    User's last workout                 13.20
+    Overall average                     14.03
+  - Negative result: the course bias model loses to the same-sport baseline.
+    One likely reason is that it gives each sport the same effect for every
+    user.
+
+4.2 Reliability (1:00)
+  - The final model's MAE is 0.90 bpm lower (95% CI: 0.79-1.02), or 9.6%.
+    It does better for 69.5% of the 992 test users.
+  - The bootstrap resamples users because one person's workouts are related.
+    Present the improvement as "about 0.9 bpm," since tiny numerical
+    differences can change the trees' results slightly.
+
+4.3-4.4 Where the model struggles (1:45)
+  - New sport: MAE is 16.31, compared with 19.45 for the baseline, but there
+    are only 107 workouts.
+  - Little history: with fewer than 20 past workouts, the model is slightly
+    WORSE than the baseline (10.03 vs. 9.87, 119 workouts).
+  - Extreme heart rates: predictions average +11.96 bpm too high below 120,
+    and -13.29 bpm too low at 160 or above. Planned intensity isn't an input.
+  - Main takeaway: personal history matters most. Combining features gives a
+    modest improvement, and the trees capture some nonlinear relationships.
+
+
+==================================================================
+5. RELATED WORK AND LIMITATIONS (17:30-19:30)
+==================================================================
+
+Slide 3: Four papers (1:15)
+  - FitRec (2019): introduced the dataset and uses LSTMs to predict heart
+    rate throughout a workout. Its best MAE is 12.85.
+  - Huang et al. (2025): uses the same dataset and the user's 10 most recent
+    workouts. It lowers MAE from 18.06 for the user mean to 10.28.
+  - Nazaret et al. (2023): combines heart rate equations with neural networks
+    and learns a profile from past workouts. Its median error is 6.1 bpm.
+  - Hilmkil et al. (2018): uses an LSTM for 15 cyclists, with power and heart
+    rate 30 seconds earlier as inputs. Its mean RMSE is 5.62.
+  - Similar results: history helps in every paper, and gender doesn't help in
+    FitRec or our model.
+  - Differences: every paper predicts each point in a workout and uses
+    workout intensity, while we predict one average without intensity. The
+    MAEs AREN'T directly comparable.
+
+Slide 4: Limitations (0:45)
+  - The split doesn't test new users or one future calendar date.
+  - Cleaning uses information available only after a workout, and duplicate
+    detection may miss some copies.
+  - The model doesn't know age, fitness, weather, local time or planned
+    effort.
+  - The tuning range was small, and the best tree setting was the largest
+    tried.
+
+
+==================================================================
+CONCLUSION (19:30-20:00)
+==================================================================
+
+Slide 5: Takeaways
+  - Result: personal, same-sport history is the strongest signal, and the
+    final model's MAE is about 0.9 bpm lower than the strongest baseline.
+  - Lesson: unique IDs didn't guarantee unique workouts, so checking for
+    duplicates was important.
+  - Next steps: add planned intensity or route, and test new users or one
+    future date.
+
+
+==================================================================
+PRACTICE QUESTIONS
+==================================================================
+  1. How could duplicate workouts leak the answer?
+  2. Why can test predictions use earlier test workouts? (Those workouts have
+     already finished, and learned model parameters aren't updated.)
+  3. Why use a bias model instead of a latent factor model?
+  4. Why resample users instead of individual workouts?
+  5. Why is the model slightly worse for users with very little history?
+  6. Why can't we directly compare our MAE with FitRec's?
+
+
+==================================================================
+BEFORE RECORDING
+==================================================================
+  - Check notes and slides for old numbers, such as 8.46, 9.9%, 0.93 and
+    70.5%. Replace them with the current numbers above.
+  - Practice once with a timer. Aim for 19-20 minutes and stay under 22. If
+    running long, shorten 3.4-3.5 instead of skipping a graded section.
+  - If presenting as a group, one option is:
+      * Sections 1-2: 7:30
+      * Section 3: 5:30
+      * Sections 4-5 and the conclusion: 7:00
